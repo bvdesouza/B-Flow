@@ -130,10 +130,18 @@ export function ClassCheckModal({ isOpen, onClose, agendaItem, date, onSuccess }
   const handleSave = async () => {
     setIsSaving(true);
     
+    // Mantém o que já estava salvo na aula (comprovantes, quem já pagou a sua parte na dupla etc.)
+    const previous: any = agendaItem.session?.attendee_ids && !Array.isArray(agendaItem.session.attendee_ids)
+      ? agendaItem.session.attendee_ids
+      : {};
     const sessionData = {
+      ...previous,
       attendees: presentStudents,
       external_visitors: externalVisitors,
       paid: isPaid,
+      paid_students: isPaid
+        ? presentStudents
+        : (previous.paid === true ? [] : (previous.paid_students || [])),
       academia_count: academiaCount,
       additional_value: (() => {
         const val = typeof (additionalValue as any) === 'string' 
@@ -206,6 +214,7 @@ export function ClassCheckModal({ isOpen, onClose, agendaItem, date, onSuccess }
         });
         if (error) throw error;
       }
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
       onSuccess();
       onClose();
     } catch (err) {
@@ -248,6 +257,7 @@ export function ClassCheckModal({ isOpen, onClose, agendaItem, date, onSuccess }
         .delete()
         .eq('id', agendaItem.session.id);
       if (error) throw error;
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
       onSuccess();
       onClose();
     } catch (err) {
@@ -356,6 +366,8 @@ export function ClassCheckModal({ isOpen, onClose, agendaItem, date, onSuccess }
           }
         }
       }
+      
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
       
       onSuccess();
       onClose();

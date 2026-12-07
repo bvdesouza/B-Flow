@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { TrendingUp, Users, CheckSquare, Check, X, Plus, Loader2, CalendarClock, CalendarDays, User } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { getSessionPaidFraction } from '@/lib/payments';
 import { ClassCheckModal } from '@/components/ClassCheckModal';
 import { NewClassModal } from '@/components/NewClassModal';
 import { EditClassModal } from '@/components/EditClassModal';
@@ -183,12 +184,13 @@ export default function Dashboard() {
           if (sessionAmount > 0) {
             const sDate = new Date(session.date);
             const isToday = sDate >= todayStart && sDate <= todayEnd;
-            if (isPaid) {
-              paidThisMonth += sessionAmount;
-              if (isToday) paidToday += sessionAmount;
-            } else {
-              receivableThisMonth += sessionAmount;
-              if (isToday) receivableToday += sessionAmount;
+            // Dupla/grupo pode estar paga em parte (cada aluno paga a sua parte)
+            const paidFraction = isPaid ? 1 : getSessionPaidFraction(session);
+            paidThisMonth += sessionAmount * paidFraction;
+            receivableThisMonth += sessionAmount * (1 - paidFraction);
+            if (isToday) {
+              paidToday += sessionAmount * paidFraction;
+              receivableToday += sessionAmount * (1 - paidFraction);
             }
           }
         });
@@ -507,7 +509,7 @@ export default function Dashboard() {
         });
         if (error) throw error;
       }
-      fetchDashboardData();
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
     } catch (err) {
       console.error(err);
     }

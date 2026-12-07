@@ -201,6 +201,21 @@ const triggerDate = (c: ClassNotificationData, offset: number) => {
 };
 
 // Cancela os avisos antigos e agenda os dos próximos dias. Retorna quantos foram agendados.
+const classNotificationId = (c: ClassNotificationData) => notificationIdFor(c.id + '_' + c.date + '_' + c.time);
+
+const clearResolvedDeliveredNotifications = async (openClasses: ClassNotificationData[]) => {
+  try {
+    const openIds = new Set(openClasses.map(classNotificationId));
+    const delivered = await LocalNotifications.getDeliveredNotifications();
+    const resolved = (delivered.notifications || []).filter((n: any) => !openIds.has(n.id));
+    if (resolved.length > 0) {
+      await LocalNotifications.removeDeliveredNotifications({ notifications: resolved as any });
+    }
+  } catch (err) {
+    console.error('Erro ao limpar avisos já resolvidos:', err);
+  }
+};
+
 export const rescheduleClassNotifications = async (): Promise<number> => {
   if (!isNativeApp()) return 0;
   await setupNativeNotifications();
@@ -211,12 +226,18 @@ export const rescheduleClassNotifications = async (): Promise<number> => {
     await LocalNotifications.cancel({ notifications: ours.map((n) => ({ id: n.id })) });
   }
 
+  // Só aulas ainda em aberto (sem presença confirmada, cancelamento ou remarcação)
+  const upcoming = await getUpcomingClasses();
+
+  // Tira da barra de notificações os avisos de aulas que já foram resolvidas
+  await clearResolvedDeliveredNotifications(upcoming);
+
   const { enabled, offset } = getNotificationSettings();
   if (!enabled) return 0;
   if ((await getPermissionState()) !== 'granted') return 0;
 
   const now = Date.now() + 30 * 1000;
-  const items = (await getUpcomingClasses())
+  const items = upcoming
     .map((c) => ({ c, at: triggerDate(c, offset) }))
     .filter(({ at }) => at.getTime() > now)
     .sort((a, b) => a.at.getTime() - b.at.getTime())
@@ -228,7 +249,7 @@ export const rescheduleClassNotifications = async (): Promise<number> => {
     notifications: items.map(({ c, at }) => {
       const { title, body } = buildContent(c, offset);
       return {
-        id: notificationIdFor(c.id + '_' + c.date + '_' + c.time),
+        id: classNotificationId(c),
         title,
         body,
         largeBody: body,

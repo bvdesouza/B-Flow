@@ -133,6 +133,8 @@ export function NewOneOffClassModal({ isOpen, onClose, onSuccess }: NewOneOffCla
 
       if (sessionError) throw sessionError;
 
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
+
       onSuccess();
       onClose();
     } catch (err) {

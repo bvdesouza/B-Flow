@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { X, Check, Loader2, DollarSign, Calendar, RefreshCcw, Copy, MessageSquare } from 'lucide-react';
 import { useFinance } from './FinanceContext';
 import { uploadReceipt, listReceiptsForStudent, getReceiptUrl, Receipt } from '@/lib/receipts';
+import { isSessionFullyPaid, isSessionPaidFor, getPaidStudents, buildPaymentUpdate } from '@/lib/payments';
 import { useRouter } from 'next/navigation';
 import { Paperclip, FileText, Image as ImageIcon, Eye, FolderOpen, ArrowRight } from 'lucide-react';
 
@@ -28,6 +29,8 @@ type SessionItem = {
   attended: boolean;
   receipt?: string;
   academia?: { perStudent: boolean; count: number };
+  // Dupla/grupo: quantos presentes já pagaram a sua parte
+  partialPaid?: { paid: number; total: number };
 };
 
 export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpenReceipts }: StudentFinanceModalProps) {
@@ -230,7 +233,7 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
         if (s.status !== 'completed' && s.status !== 'replaced') return;
 
         let attendees: string[] = [];
-        let isPaid = s.attendee_ids?.paid || false;
+        let isPaid = student.isGroup ? isSessionFullyPaid(s) : isSessionPaidFor(s, student.id);
         let additionalValue = s.attendee_ids?.additional_value || 0;
 
         if (Array.isArray(s.attendee_ids)) {
@@ -297,7 +300,10 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
               groupName: student.name,
               attendee_ids: s.attendee_ids,
               attended: attendees.length > 0,
-              receipt: receiptUrl
+              receipt: receiptUrl,
+              partialPaid: !isPaid && attendees.length > 1 && getPaidStudents(s).length > 0
+                ? { paid: attendees.filter(id => getPaidStudents(s).includes(id)).length, total: attendees.length }
+                : undefined,
             });
           }
         } else {
@@ -321,16 +327,18 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
                 if (attendees.length === 1 && attendees[0] === student.id) {
                    sessionAmount = studentPlan ? Number(studentPlan.price) : Number(gPlan.price);
                 } else if (attendees.includes(student.id)) {
-                   sessionAmount = Number(gPlan.price); 
-                   // Note: we assign the group price to the student here to show what they owe
+                   // Cada aluno da dupla/grupo paga a sua parte da aula
+                   sessionAmount = Number(gPlan.price) / attendees.length;
                 }
               }
             }
-            sessionAmount += Number(additionalValue);
+            sessionAmount += attendees.length > 1 && attendees.includes(student.id)
+              ? Number(additionalValue) / attendees.length
+              : Number(additionalValue);
           }
 
           if (isRelevant) {
-            let receiptUrl = s.attendee_ids?.receipt || undefined;
+            let receiptUrl = s.attendee_ids?.student_receipts?.[student.id] || s.attendee_ids?.receipt || undefined;
             items.push({
               id: s.id,
               date: s.date,
@@ -370,7 +378,10 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
         } else {
            monthSessions.forEach(s => {
              total += s.amount;
-             if (!s.paid) pending += s.amount;
+             if (!s.paid) {
+               const paidShare = s.partialPaid ? s.partialPaid.paid / s.partialPaid.total : 0;
+               pending += s.amount * (1 - paidShare);
+             }
            });
         }
 
@@ -465,17 +476,21 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
       if (!currentData) return;
 
       for (const session of currentData) {
-         let newAttendeeIds = session.attendee_ids || {};
-         if (Array.isArray(newAttendeeIds)) {
-           newAttendeeIds = { attendees: newAttendeeIds, paid: markAsPaid };
-         } else {
-           newAttendeeIds = { ...newAttendeeIds, paid: markAsPaid };
-         }
-         
-         if (markAsPaid && receiptBase64) {
+         // Aula de dupla/grupo aberta pelo aluno: marca só a parte dele.
+         // Aberta pela dupla/grupo (ou aula individual): marca a aula inteira.
+         const individualShare = !student.isGroup && session.type === 'group';
+         const newAttendeeIds: any = buildPaymentUpdate(session, markAsPaid, individualShare ? student.id : null);
+
+         if (individualShare) {
+           const receipts = { ...(newAttendeeIds.student_receipts || {}) };
+           if (markAsPaid && receiptBase64) receipts[student.id] = receiptBase64;
+           else if (!markAsPaid) delete receipts[student.id];
+           newAttendeeIds.student_receipts = receipts;
+         } else if (markAsPaid && receiptBase64) {
            newAttendeeIds.receipt = receiptBase64;
          } else if (!markAsPaid) {
            delete newAttendeeIds.receipt;
+           delete newAttendeeIds.student_receipts;
          }
          
          await supabase.from('sessions').update({ attendee_ids: newAttendeeIds }).eq('id', session.id);
@@ -808,6 +823,8 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
                             <p className="font-bold text-sm text-on-surface">{formatCurrency(session.amount)}</p>
                             {session.paid ? (
                               <span className="text-[11px] font-bold text-primary">Pago</span>
+                            ) : session.partialPaid ? (
+                              <span className="text-[11px] font-bold text-[#b45309]">{session.partialPaid.paid} de {session.partialPaid.total} pagaram</span>
                             ) : (
                               <span className="text-[11px] font-bold text-[#b45309]">Pendente</span>
                             )}

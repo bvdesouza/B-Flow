@@ -17,6 +17,7 @@ import {
   ACTION_CONFIRM,
   ACTION_CANCEL,
   performClassAction,
+  getUpcomingClasses,
   ClassNotificationData,
 } from '@/lib/nativeNotifications';
 
@@ -80,6 +81,41 @@ export function AndroidNotificationManager() {
   useEffect(() => {
     stateRef.current = { enabled, offsetMinutes, notifiedKeys, activeNotification };
   }, [enabled, offsetMinutes, notifiedKeys, activeNotification]);
+
+  // Se a aula foi confirmada, cancelada ou remarcada em outro lugar do app,
+  // o aviso flutuante (e a lista de avisos) some sozinho.
+  useEffect(() => {
+    let running = false;
+    const dropResolved = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const todayStr = getLocalDateString(new Date());
+        const open = await getUpcomingClasses(1);
+        const isOpen = (n: NotificationItem) =>
+          n.id === 'simulation-id' ||
+          (!!n.date && n.date !== todayStr) ||
+          open.some((o) => o.id === n.id && o.time === n.time);
+        setActiveNotification((prev) => (prev && !isOpen(prev) ? null : prev));
+        setPendingNotifications((prev) => prev.filter(isOpen));
+      } catch (err) {
+        console.error('Erro ao atualizar avisos:', err);
+      } finally {
+        running = false;
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') dropResolved();
+    };
+    window.addEventListener('agenda-updated', dropResolved);
+    window.addEventListener('focus', dropResolved);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('agenda-updated', dropResolved);
+      window.removeEventListener('focus', dropResolved);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   // Sync notified keys to localStorage
   const addNotifiedKey = useCallback((key: string) => {

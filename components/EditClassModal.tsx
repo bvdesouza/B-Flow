@@ -167,6 +167,8 @@ export function EditClassModal({ isOpen, onClose, agendaItem, dayOfWeek, current
         if (updateError) throw updateError;
       }
       
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
+      
       onSuccess();
       onClose();
     } catch (err) {
@@ -237,6 +239,8 @@ export function EditClassModal({ isOpen, onClose, agendaItem, dayOfWeek, current
           }
         }
       }
+      
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
       
       onSuccess();
       onClose();

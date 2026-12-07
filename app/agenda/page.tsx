@@ -385,7 +385,7 @@ export default function Agenda() {
         });
         if (error) throw error;
       }
-      fetchAgenda();
+      window.dispatchEvent(new CustomEvent('agenda-updated'));
     } catch (err) {
       console.error(err);
     }

@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 import { ReceiptsSection } from '@/components/ReceiptsSection';
 import { BarChart3, FileText } from 'lucide-react';
 import { StudentFinanceModal } from '@/components/StudentFinanceModal';
+import { getSessionPaidFraction, isSessionPaidFor } from '@/lib/payments';
 import { useFinance } from '@/components/FinanceContext';
 
 type MonthData = {
@@ -156,7 +157,9 @@ export default function Relatorios() {
         // Then per-class plans
         mSessions.forEach(session => {
           let attendees: string[] = [];
-          let isPaid = session.attendee_ids?.paid || false;
+          // Dupla/grupo pode estar paga em parte (cada aluno paga a sua parte)
+          const paidFraction = getSessionPaidFraction(session);
+          let isPaid = paidFraction >= 1;
           let academiaCount = session.attendee_ids?.academia_count || 0;
           let additionalValue = session.attendee_ids?.additional_value || 0;
           
@@ -211,8 +214,8 @@ export default function Relatorios() {
           }
           
           if (sessionAmount !== 0) {
-            if (isPaid) monthRecebido += sessionAmount;
-            else monthAReceber += sessionAmount;
+            monthRecebido += sessionAmount * paidFraction;
+            monthAReceber += sessionAmount * (1 - paidFraction);
           }
         });
 
@@ -449,7 +452,9 @@ export default function Relatorios() {
       // Per class calculation for Target Month
       targetSessions.forEach(session => {
           let attendees: string[] = [];
-          let isPaid = session.attendee_ids?.paid || false;
+          // Dupla/grupo pode estar paga em parte (cada aluno paga a sua parte)
+          const paidFraction = getSessionPaidFraction(session);
+          let isPaid = paidFraction >= 1;
           let academiaCount = session.attendee_ids?.academia_count || 0;
           let additionalValue = session.attendee_ids?.additional_value || 0;
           
@@ -500,9 +505,11 @@ export default function Relatorios() {
                 if (!targetMonthlyProcessed.has(session.reference_id)) {
                   if (attendees.length > 1) {
                     sessionAmount = Number(plan.price);
-                    // Distribute to first attendee for display
-                    const sDetail = newStudentDetails.find(s => s.id === attendees[0]);
-                    if (sDetail) sDetail.valor += sessionAmount;
+                    // Cada aluno presente fica com a sua parte da aula
+                    attendees.forEach(att => {
+                      const sDetail = newStudentDetails.find(s => s.id === att);
+                      if (sDetail) sDetail.valor += sessionAmount / attendees.length;
+                    });
                     
                     // Also distribute to the group itself
                     const gDetail = newStudentDetails.find(s => s.id === session.reference_id && s.isGroup);
@@ -531,8 +538,10 @@ export default function Relatorios() {
                const gDetail = newStudentDetails.find(s => s.id === session.reference_id && s.isGroup);
                if (gDetail) gDetail.valor += Number(additionalValue);
             } else if (Number(additionalValue) !== 0 && attendees.length > 0) {
-               const sDetail = newStudentDetails.find(s => s.id === attendees[0]);
-               if (sDetail) sDetail.valor += Number(additionalValue);
+               attendees.forEach(att => {
+                 const sDetail = newStudentDetails.find(s => s.id === att);
+                 if (sDetail) sDetail.valor += Number(additionalValue) / attendees.length;
+               });
                
                const gDetail = newStudentDetails.find(s => s.id === session.reference_id && s.isGroup);
                if (gDetail) gDetail.valor += Number(additionalValue);
@@ -543,7 +552,9 @@ export default function Relatorios() {
               const gDetail = newStudentDetails.find(s => s.id === session.reference_id && s.isGroup);
               if (gDetail) gDetail.isPendente = true;
 
+              // Só fica pendente quem ainda não pagou a sua parte
               attendees.forEach(att => {
+                if (isSessionPaidFor(session, att)) return;
                 const sDetail = newStudentDetails.find(s => s.id === att);
                 if (sDetail) sDetail.isPendente = true;
                 pendentesCount.add(att);
@@ -555,16 +566,13 @@ export default function Relatorios() {
              const dStr = String(new Date(session.date).getDate()).padStart(2, '0');
              if (dailyMap.has(dStr)) {
                const current = dailyMap.get(dStr)!;
-               if (isPaid) current.recebido += sessionAmount;
-               else current.aReceber += sessionAmount;
+               current.recebido += sessionAmount * paidFraction;
+               current.aReceber += sessionAmount * (1 - paidFraction);
                dailyMap.set(dStr, current);
              }
 
-             if (isPaid) {
-                totalReceitaBruta += sessionAmount;
-             } else {
-                totalAReceber += sessionAmount;
-             }
+             totalReceitaBruta += sessionAmount * paidFraction;
+             totalAReceber += sessionAmount * (1 - paidFraction);
           }
       });
       
