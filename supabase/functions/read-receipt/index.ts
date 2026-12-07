@@ -5,8 +5,6 @@
 //   GEMINI_API_KEY  -> chave criada em https://aistudio.google.com/apikey
 //   GEMINI_MODEL    -> opcional (padrão: gemini-flash-latest)
 
-import { createClient } from 'jsr:@supabase/supabase-js@2';
-
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -55,11 +53,11 @@ Deno.serve(async (req) => {
 
   // Só usuários logados no B-Flow
   const authHeader = req.headers.get('Authorization') || '';
-  const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
-    global: { headers: { Authorization: authHeader } },
+  const apikey = req.headers.get('apikey') || Deno.env.get('SUPABASE_ANON_KEY') || '';
+  const userRes = await fetch(Deno.env.get('SUPABASE_URL') + '/auth/v1/user', {
+    headers: { Authorization: authHeader, apikey },
   });
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData?.user) return json({ error: 'Faça login para continuar.' }, 401);
+  if (!authHeader || !userRes.ok) return json({ error: 'Faça login para continuar.' }, 401);
 
   const apiKey = Deno.env.get('GEMINI_API_KEY');
   if (!apiKey) return json({ error: 'A leitura automática ainda não foi configurada (falta a GEMINI_API_KEY).' }, 500);
