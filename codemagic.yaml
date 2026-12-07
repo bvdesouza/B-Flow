@@ -30,7 +30,7 @@ workflows:
       node: 22
       java: 21
       vars:
-        APP_VERSION_NAME: "1.2.2"
+        APP_VERSION_NAME: "1.3.0"
     scripts:
       - *install_deps
       - *web_build
@@ -42,6 +42,8 @@ workflows:
             --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000'
           # Ícone branco da barra de notificações (avisos de aula)
           cp -R assets/notification/drawable-* android/app/src/main/res/
+          # B-Flow no menu "Compartilhar" (comprovantes do WhatsApp)
+          python3 scripts/android-share-target.py android/app/src/main/AndroidManifest.xml
           npx cap sync android
           grep -E "minSdkVersion|targetSdkVersion" android/variables.gradle
           echo "" >> android/app/build.gradle
@@ -70,7 +72,7 @@ workflows:
       xcode: latest
       cocoapods: default
       vars:
-        APP_VERSION_NAME: "1.2.2"
+        APP_VERSION_NAME: "1.3.0"
     scripts:
       - *install_deps
       - *web_build

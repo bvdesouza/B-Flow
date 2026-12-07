@@ -1,13 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { X, Check, Loader2, DollarSign, Calendar, RefreshCcw, Copy, MessageSquare } from 'lucide-react';
 import { useFinance } from './FinanceContext';
 import { uploadReceipt, listReceiptsForStudent, getReceiptUrl, Receipt } from '@/lib/receipts';
 import { isSessionFullyPaid, isSessionPaidFor, getPaidStudents, buildPaymentUpdate } from '@/lib/payments';
+import { PixChargeModal } from './PixChargeModal';
 import { useRouter } from 'next/navigation';
-import { Paperclip, FileText, Image as ImageIcon, Eye, FolderOpen, ArrowRight } from 'lucide-react';
+import { Paperclip, FileText, Image as ImageIcon, Eye, FolderOpen, ArrowRight, QrCode } from 'lucide-react';
 
 type StudentFinanceModalProps = {
   isOpen: boolean;
@@ -15,6 +16,9 @@ type StudentFinanceModalProps = {
   student: any;
   onSuccess: () => void;
   onOpenReceipts?: () => void;
+  // Vindo da leitura automática de comprovante: já anexa o arquivo e pré-seleciona aulas até esse valor
+  initialReceiptFile?: File | null;
+  autoSelectAmount?: number | null;
 };
 
 type SessionItem = {
@@ -33,7 +37,8 @@ type SessionItem = {
   partialPaid?: { paid: number; total: number };
 };
 
-export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpenReceipts }: StudentFinanceModalProps) {
+export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpenReceipts, initialReceiptFile, autoSelectAmount }: StudentFinanceModalProps) {
+  const [isPixOpen, setIsPixOpen] = useState(false);
   const { formatCurrency } = useFinance();
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -204,6 +209,39 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, student]);
+
+  // Comprovante vindo da leitura automática: anexa o arquivo
+  useEffect(() => {
+    if (isOpen && initialReceiptFile) attachReceipt(initialReceiptFile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialReceiptFile]);
+
+  // ...e pré-seleciona as aulas pendentes mais antigas até o valor pago
+  const autoSelectedFor = useRef<string>('');
+  useEffect(() => {
+    if (!isOpen || !autoSelectAmount || isLoading || monthGroups.length === 0) return;
+    const key = (student?.id || '') + '|' + autoSelectAmount;
+    if (autoSelectedFor.current === key) return;
+    autoSelectedFor.current = key;
+    const pending = monthGroups
+      .flatMap(g => g.sessions)
+      .filter(s => !s.paid && Number(s.amount) > 0)
+      .sort((a, b) => parseSessionDate(a.date).getTime() - parseSessionDate(b.date).getTime());
+    const picked = new Set<string>();
+    let total = 0;
+    for (const s of pending) {
+      const due = Number(s.amount) * (1 - (s.partialPaid ? s.partialPaid.paid / s.partialPaid.total : 0));
+      if (total + due > autoSelectAmount + 0.01) break;
+      picked.add(s.id);
+      total += due;
+    }
+    if (picked.size > 0) setSelectedSessions(picked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, autoSelectAmount, isLoading, monthGroups]);
+
+  useEffect(() => {
+    if (!isOpen) autoSelectedFor.current = '';
+  }, [isOpen]);
 
   async function fetchFinanceData() {
     setIsLoading(true);
@@ -415,6 +453,10 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    attachReceipt(file);
+  };
+
+  const attachReceipt = (file: File) => {
     setReceiptFile(file);
     if (!file.type.startsWith('image/')) {
       // PDFs vão apenas para a área de Comprovantes
@@ -494,6 +536,26 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
          }
          
          await supabase.from('sessions').update({ attendee_ids: newAttendeeIds }).eq('id', session.id);
+      }
+
+      // Cobranças Pix destas aulas ficam como pagas (ou voltam a pendentes)
+      try {
+        const { data: charges } = await supabase
+          .from('pix_charges')
+          .select('id, session_ids, status')
+          .eq('student_id', student.id)
+          .neq('status', 'cancelada');
+        const covered = (charges || []).filter((c: any) =>
+          (c.session_ids || []).length > 0 && (c.session_ids || []).every((id: string) => selectedSessions.has(id)),
+        );
+        if (covered.length > 0) {
+          await supabase
+            .from('pix_charges')
+            .update(markAsPaid ? { status: 'pago', paid_at: new Date().toISOString() } : { status: 'pendente', paid_at: null })
+            .in('id', covered.map((c: any) => c.id));
+        }
+      } catch (chargeErr) {
+        console.error('Erro ao atualizar cobranças Pix:', chargeErr);
       }
 
       if (markAsPaid && receiptFile) {
@@ -588,6 +650,11 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
   const selectedTotal = allSessions
     .filter(s => selectedSessions.has(s.id))
     .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+  const selectedPendingSessions = allSessions.filter(s => selectedSessions.has(s.id) && !s.paid);
+  const selectedPendingTotal = selectedPendingSessions.reduce(
+    (sum, s) => sum + (Number(s.amount) || 0) * (1 - (s.partialPaid ? s.partialPaid.paid / s.partialPaid.total : 0)),
+    0,
+  );
   const totalPending = monthGroups.reduce((sum, g) => sum + (Number(g.pending) || 0), 0);
   const totalReceived = monthGroups.reduce((sum, g) => sum + Math.max(0, (Number(g.total) || 0) - (Number(g.pending) || 0)), 0);
   const studentInitials = String(student?.name || '?')
@@ -875,6 +942,16 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
               </label>
             )}
 
+            {selectedPendingTotal > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsPixOpen(true)}
+                className="flex items-center justify-center gap-2 py-3 rounded-full border-2 border-primary text-primary font-bold text-sm hover:bg-primary/5 transition-colors"
+              >
+                <QrCode className="w-4 h-4" /> Cobrar {formatCurrency(selectedPendingTotal)} via Pix
+              </button>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => handleUpdateStatus(false)}
@@ -895,6 +972,14 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
           </div>
         )}
       </div>
+
+      <PixChargeModal
+        isOpen={isPixOpen}
+        onClose={() => setIsPixOpen(false)}
+        student={student ? { id: student.id, name: student.name, isGroup: !!student.isGroup } : null}
+        sessionIds={selectedPendingSessions.map(s => s.id)}
+        amount={Number(selectedPendingTotal.toFixed(2))}
+      />
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { useFinance } from './FinanceContext';
 import {
   FileText, Image as ImageIcon, Upload, Download, Eye, Trash2, Loader2,
-  ChevronLeft, ChevronRight, X, FolderOpen, FileSpreadsheet, Plus
+  ChevronLeft, ChevronRight, X, FolderOpen, FileSpreadsheet, Plus, Sparkles
 } from 'lucide-react';
 import {
   Receipt, listReceipts, uploadReceipt, getReceiptUrl, deleteReceipt,
@@ -234,13 +234,36 @@ export function ReceiptsSection({ initialStudentId = '' }: { initialStudentId?: 
           <h3 className="font-title-lg text-title-lg font-bold text-on-surface">Comprovantes de pagamento</h3>
           <p className="text-sm text-on-surface-variant">Guarde fotos e PDFs dos pagamentos. Tudo organizado por ano para o IR.</p>
         </div>
-        <button
-          type="button"
-          onClick={openUpload}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-on-primary font-bold text-sm shadow-sm hover:shadow-md transition-all shrink-0"
-        >
-          <Upload className="w-4 h-4" /> Enviar comprovante
-        </button>
+        <div className="flex flex-wrap gap-2 shrink-0">
+          <label className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-full border-2 border-primary text-primary font-bold text-sm hover:bg-primary/5 transition-all cursor-pointer">
+            <Sparkles className="w-4 h-4" /> Ler comprovante
+            <input
+              type="file"
+              accept="image/*,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) window.dispatchEvent(new CustomEvent('open-receipt-import', { detail: f }));
+                e.target.value = '';
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={openUpload}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-primary text-on-primary font-bold text-sm shadow-sm hover:shadow-md transition-all"
+          >
+            <Upload className="w-4 h-4" /> Enviar comprovante
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-start gap-3 p-3 rounded-2xl bg-primary/5 border border-primary/20 text-sm text-on-surface">
+        <Sparkles className="w-4 h-4 text-primary mt-0.5 shrink-0" />
+        <p>
+          <strong>Dica:</strong> no WhatsApp, abra o comprovante do aluno e toque em <strong>Compartilhar → B-Flow</strong>. A IA lê o valor e quem
+          pagou, encontra o aluno e você só confirma.
+        </p>
       </div>
 
       {/* Resumo do ano */}

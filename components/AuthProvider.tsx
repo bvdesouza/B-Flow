@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Navigation } from './Navigation';
 import { Loader2 } from 'lucide-react';
 import { AndroidNotificationManager } from './AndroidNotificationManager';
+import { ReceiptShareHandler } from './ReceiptShareHandler';
 import { BrandLogoFull } from './BrandLogo';
 
 // Páginas que qualquer pessoa pode abrir sem login (exigidas pela Play Store e App Store).
@@ -76,6 +77,7 @@ function ProtectedApp({ children, pathname }: { children: React.ReactNode; pathn
     <>
       {session && <Navigation session={session} />}
       {session && <AndroidNotificationManager />}
+      {session && <ReceiptShareHandler />}
       <div className="flex-1 w-full md:pl-[280px]" style={{ paddingTop: 'var(--sat)' }}>
         {children}
       </div>

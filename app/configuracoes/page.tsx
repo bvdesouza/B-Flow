@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Camera, Loader2, Save, User as UserIcon, Bell, Check, BellRing, Clock, TriangleAlert, Smartphone, CalendarCheck } from 'lucide-react';
+import { Camera, Loader2, Save, User as UserIcon, Bell, Check, BellRing, Clock, TriangleAlert, Smartphone, CalendarCheck, QrCode } from 'lucide-react';
 import {
   isNativeApp,
   getPermissionState,
@@ -11,6 +11,7 @@ import {
   PermissionState,
 } from '@/lib/nativeNotifications';
 import Image from 'next/image';
+import { PixKeyForm } from '@/components/PixKeyForm';
 
 export default function Configuracoes() {
   const [loading, setLoading] = useState(true);
@@ -468,6 +469,26 @@ export default function Configuracoes() {
               {isNative && ' Com o celular parado por muito tempo, o Android pode atrasar o aviso alguns minutos para economizar bateria.'}
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* Recebimentos via Pix */}
+      <section className="mt-6 rounded-[24px] border border-outline-variant/50 bg-surface-container-low shadow-sm overflow-hidden">
+        <div className="p-6 bg-gradient-to-br from-[#0f766e] via-[#047857] to-[#065f46] text-white">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+              <QrCode className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold">Recebimentos via Pix</h3>
+              <p className="text-sm text-white/80 mt-0.5">
+                Cobre as aulas com um Pix na sua chave e deixe o app reconhecer os comprovantes sozinho.
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="p-6">
+          <PixKeyForm />
         </div>
       </section>
     </main>
