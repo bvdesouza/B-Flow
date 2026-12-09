@@ -53,7 +53,8 @@ const shrinkImage = (file: Blob): Promise<Blob> =>
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const MAX = 1600;
+      // Comprovante é texto: 1200 px já fica nítido e o envio é bem mais rápido
+      const MAX = 1200;
       const ratio = Math.min(MAX / img.width, MAX / img.height, 1);
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(img.width * ratio);
@@ -70,7 +71,7 @@ const shrinkImage = (file: Blob): Promise<Blob> =>
       canvas.toBlob((b) => {
         URL.revokeObjectURL(url);
         resolve(b || file);
-      }, 'image/jpeg', 0.85);
+      }, 'image/jpeg', 0.75);
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);

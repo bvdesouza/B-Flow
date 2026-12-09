@@ -3,7 +3,7 @@
 //
 // Segredos (Supabase > Edge Functions > Secrets):
 //   GEMINI_API_KEY  -> chave criada em https://aistudio.google.com/apikey
-//   GEMINI_MODEL    -> opcional (padrão: gemini-flash-latest)
+//   GEMINI_MODEL    -> opcional (padrão: gemini-flash-lite-latest)
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -73,23 +73,57 @@ Deno.serve(async (req) => {
   if (!file || !ALLOWED.includes(mimeType)) return json({ error: 'Envie uma foto ou PDF do comprovante.' }, 400);
   if (file.length > 9_000_000) return json({ error: 'Arquivo muito grande. Envie um de até 6 MB.' }, 413);
 
-  const models = [Deno.env.get('GEMINI_MODEL'), 'gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(
+  // Modelos "lite" respondem em poucos segundos; o raciocínio longo ("thinking") fica desligado,
+  // porque ler um comprovante é uma tarefa simples.
+  const models = [Deno.env.get('GEMINI_MODEL'), 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest'].filter(
     (m, i, arr): m is string => !!m && arr.indexOf(m) === i,
   );
 
-  let lastError = '';
-  for (const model of models) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
+  const callGemini = async (model: string, withThinkingOff: boolean) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseSchema: schema,
+      };
+      if (withThinkingOff) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      return await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ inline_data: { mime_type: mimeType, data: file } }, { text: PROMPT }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema },
+          generationConfig,
         }),
-      },
-    );
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let lastError = '';
+  for (const model of models) {
+    const started = Date.now();
+    let res: Response;
+    try {
+      res = await callGemini(model, true);
+      // Alguns modelos não aceitam desligar o raciocínio: tenta de novo sem essa opção
+      if (res.status === 400) {
+        const detail = await res.text();
+        if (/thinking/i.test(detail)) res = await callGemini(model, false);
+        else {
+          console.error('Gemini 400', model, detail.slice(0, 300));
+          lastError = '400 em ' + model;
+          continue;
+        }
+      }
+    } catch (err) {
+      console.error('Gemini timeout/erro de rede', model, String(err));
+      lastError = 'tempo esgotado em ' + model;
+      continue;
+    }
 
     if (res.status === 404) {
       lastError = 'modelo indisponível: ' + model;
@@ -97,15 +131,17 @@ Deno.serve(async (req) => {
     }
     if (!res.ok) {
       const detail = await res.text();
-      console.error('Gemini error', res.status, detail.slice(0, 500));
-      return json({ error: 'Não foi possível ler o comprovante agora. Tente de novo em instantes.' }, 502);
+      console.error('Gemini error', model, res.status, detail.slice(0, 500));
+      lastError = res.status + ' em ' + model;
+      continue;
     }
 
     const data = await res.json();
+    console.log('read-receipt', model, (Date.now() - started) + 'ms');
     const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
     try {
       const parsed = JSON.parse(text);
-      return json({ result: parsed, model });
+      return json({ result: parsed, model, ms: Date.now() - started });
     } catch {
       return json({ error: 'Não consegui entender o comprovante. Confira se a imagem está nítida.' }, 422);
     }
