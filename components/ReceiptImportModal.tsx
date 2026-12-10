@@ -12,9 +12,12 @@ import {
   loadPayerOptions,
   loadPendingCharges,
   findReceiptMatch,
-  confirmChargePayment,
+  findSessionsForAmount,
+  loadFinanceData,
+  confirmReceiptPayment,
   rememberPayer,
 } from '@/lib/receiptReader';
+import type { FinanceData } from '@/lib/financeItems';
 
 type Step = 'reading' | 'review' | 'saving' | 'done' | 'error';
 
@@ -37,6 +40,8 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
   const [reason, setReason] = useState('');
   const [confidence, setConfidence] = useState<'alta' | 'media' | 'baixa'>('baixa');
   const [financeStudent, setFinanceStudent] = useState<any>(null);
+  const [finance, setFinance] = useState<FinanceData | null>(null);
+  const [matchedSessions, setMatchedSessions] = useState<{ optionId: string; ids: string[] } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const previewUrl = useMemo(() => (file && file.type.startsWith('image/') ? URL.createObjectURL(file) : ''), [file]);
@@ -51,13 +56,21 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
     setError('');
     (async () => {
       try {
-        const [data, opts, pending] = await Promise.all([readReceipt(file), loadPayerOptions(), loadPendingCharges()]);
+        // A leitura da IA e os dados do app carregam ao mesmo tempo
+        const [data, opts, pending, fin] = await Promise.all([
+          readReceipt(file),
+          loadPayerOptions(),
+          loadPendingCharges(),
+          loadFinanceData().catch(() => null),
+        ]);
         if (!active) return;
         setReceipt(data);
         setOptions(opts);
         setCharges(pending);
-        const match = findReceiptMatch(data, opts, pending);
+        setFinance(fin);
+        const match = findReceiptMatch(data, opts, pending, fin);
         setSelectedId(match.option?.id || '');
+        setMatchedSessions(match.option && !match.charge && match.sessionIds ? { optionId: match.option.id, ids: match.sessionIds } : null);
         setReason(match.reason);
         setConfidence(match.confidence);
         setStep('review');
@@ -80,12 +93,20 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
   const charge = selected
     ? charges.find((c) => c.student_id === selected.id && Math.abs(c.amount - amount) < 0.01) || null
     : null;
+  // Aulas pendentes deste aluno/dupla que somam o valor pago
+  const sessionIds: string[] | null = charge
+    ? charge.session_ids
+    : selected && matchedSessions?.optionId === selected.id
+      ? matchedSessions.ids
+      : selected && finance
+        ? findSessionsForAmount(selected, amount, finance)
+        : null;
 
-  const handleConfirmCharge = async () => {
-    if (!charge || !selected || !receipt) return;
+  const handleConfirm = async () => {
+    if (!sessionIds || sessionIds.length === 0 || !selected || !receipt) return;
     setStep('saving');
     try {
-      await confirmChargePayment(charge, selected, receipt, file);
+      await confirmReceiptPayment({ option: selected, sessionIds, receipt, file, chargeId: charge?.id ?? null });
       setStep('done');
     } catch (err: any) {
       setError(err?.message || 'Não foi possível registrar o pagamento.');
@@ -161,7 +182,7 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
               </div>
               <p className="text-base font-bold text-on-surface">Pagamento registrado!</p>
               <p className="text-sm text-on-surface-variant">
-                {selected?.name}: {charge ? charge.session_ids.length : ''} {charge && charge.session_ids.length === 1 ? 'aula paga' : 'aulas pagas'}. O comprovante foi guardado em Comprovantes.
+                {selected?.name}: {sessionIds ? sessionIds.length : ''} {sessionIds && sessionIds.length === 1 ? 'aula paga' : 'aulas pagas'}. O comprovante foi guardado em Comprovantes.
               </p>
               <button onClick={onClose} className="mt-2 px-6 py-2.5 rounded-full bg-primary text-on-primary font-bold text-sm">
                 Fechar
@@ -226,16 +247,25 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
                     {formatDateBR(charge.created_at)}
                   </p>
                 </div>
+              ) : selected && sessionIds && sessionIds.length > 0 ? (
+                <div className="p-3 rounded-2xl bg-primary/5 border border-primary/30">
+                  <p className="text-sm font-bold text-on-surface">
+                    {sessionIds.length} {sessionIds.length === 1 ? 'aula pendente soma' : 'aulas pendentes somam'} {formatCurrency(amount)}
+                  </p>
+                  <p className="text-xs text-on-surface-variant">
+                    {selected.isGroup ? 'Aulas da dupla/grupo ' + selected.name + '.' : 'Aulas de ' + selected.name + ' (inclui a parte dele nas aulas em dupla).'}
+                  </p>
+                </div>
               ) : selected ? (
                 <p className="text-xs text-on-surface-variant">
-                  Não há cobrança Pix pendente deste valor para {selected.name}. Escolha as aulas que este pagamento cobre.
+                  Não achei aulas pendentes de {selected.name} que somem esse valor. Escolha as aulas que este pagamento cobre.
                 </p>
               ) : null}
 
               <div className="flex flex-col gap-2 pt-1">
-                {selected && charge && (
+                {selected && sessionIds && sessionIds.length > 0 && (
                   <button
-                    onClick={handleConfirmCharge}
+                    onClick={handleConfirm}
                     disabled={step === 'saving'}
                     className="flex items-center justify-center gap-2 py-3 rounded-full bg-primary text-on-primary font-bold text-sm shadow-sm disabled:opacity-50"
                   >
@@ -248,10 +278,10 @@ export function ReceiptImportModal({ file, onClose }: { file: File | null; onClo
                     onClick={handleChooseLessons}
                     disabled={step === 'saving'}
                     className={`flex items-center justify-center gap-2 py-3 rounded-full font-bold text-sm disabled:opacity-50 ${
-                      charge ? 'border border-outline-variant text-on-surface-variant' : 'bg-primary text-on-primary shadow-sm'
+                      sessionIds && sessionIds.length > 0 ? 'border border-outline-variant text-on-surface-variant' : 'bg-primary text-on-primary shadow-sm'
                     }`}
                   >
-                    {charge ? 'Escolher outras aulas' : 'Escolher as aulas pagas'} <ChevronRight className="w-4 h-4" />
+                    {sessionIds && sessionIds.length > 0 ? 'Escolher outras aulas' : 'Escolher as aulas pagas'} <ChevronRight className="w-4 h-4" />
                   </button>
                 )}
               </div>

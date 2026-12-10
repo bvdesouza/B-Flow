@@ -4,6 +4,7 @@
 import { supabase } from './supabase';
 import { buildPaymentUpdate } from './payments';
 import { uploadReceipt, todayISO } from './receipts';
+import { buildFinanceItems, pendingAmount, FinanceData, SessionItem } from './financeItems';
 
 export type ReceiptData = {
   is_receipt: boolean;
@@ -30,13 +31,22 @@ export type PixCharge = {
   created_at: string;
 };
 
-export type PayerOption = { id: string; name: string; isGroup: boolean; payerNames: string[]; planId?: string | null };
+export type PayerOption = {
+  id: string;
+  name: string;
+  isGroup: boolean;
+  payerNames: string[];
+  planId?: string | null;
+  memberIds?: string[]; // dupla/grupo: alunos que fazem parte
+};
 
 export type ReceiptMatch = {
   charge: PixCharge | null;
   option: PayerOption | null;
   confidence: 'alta' | 'media' | 'baixa';
   reason: string;
+  // Aulas pendentes que somam exatamente o valor pago (quando encontradas)
+  sessionIds?: string[];
 };
 
 // ---------- Arquivo -> base64 (fotos reduzidas para enviar rápido) ----------
@@ -139,9 +149,10 @@ export const nameScore = (payer: string | null, option: PayerOption): number => 
 };
 
 export const loadPayerOptions = async (): Promise<PayerOption[]> => {
-  const [{ data: students }, { data: groups }] = await Promise.all([
+  const [{ data: students }, { data: groups }, { data: links }] = await Promise.all([
     supabase.from('students').select('*').order('name'),
     supabase.from('groups').select('id, name, class_category, plan_id').order('name'),
+    supabase.from('group_students').select('group_id, student_id'),
   ]);
   const opts: PayerOption[] = (students || []).map((s: any) => ({
     id: s.id,
@@ -152,7 +163,16 @@ export const loadPayerOptions = async (): Promise<PayerOption[]> => {
   }));
   (groups || [])
     .filter((g: any) => g.class_category !== 'academia')
-    .forEach((g: any) => opts.push({ id: g.id, name: g.name, isGroup: true, payerNames: [], planId: g.plan_id ?? null }));
+    .forEach((g: any) =>
+      opts.push({
+        id: g.id,
+        name: g.name,
+        isGroup: true,
+        payerNames: [],
+        planId: g.plan_id ?? null,
+        memberIds: (links || []).filter((l: any) => l.group_id === g.id).map((l: any) => l.student_id),
+      }),
+    );
   return opts;
 };
 
@@ -170,7 +190,111 @@ export const loadPendingCharges = async (): Promise<PixCharge[]> => {
   return (data || []).map((c: any) => ({ ...c, amount: Number(c.amount) }));
 };
 
-export const findReceiptMatch = (receipt: ReceiptData, options: PayerOption[], charges: PixCharge[]): ReceiptMatch => {
+// Dados de aulas/planos para calcular quanto cada aluno ou dupla ainda deve
+export const loadFinanceData = async (): Promise<FinanceData> => {
+  const [sessions, plans, groups, groupStudents, students] = await Promise.all([
+    supabase.from('sessions').select('*'),
+    supabase.from('plans').select('*'),
+    supabase.from('groups').select('*'),
+    supabase.from('group_students').select('*'),
+    supabase.from('students').select('id, name, plan_id'),
+  ]);
+  return {
+    sessionsData: sessions.data || [],
+    plansData: plans.data || [],
+    groupsData: groups.data || [],
+    groupStudentsData: groups.data ? groupStudents.data || [] : [],
+    studentsData: students.data || [],
+  };
+};
+
+const TOLERANCE = 0.05;
+
+const sessionTime = (d: string) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : new Date(d).getTime();
+};
+const monthKey = (d: string) => {
+  const t = new Date(sessionTime(d));
+  return t.getFullYear() + '-' + t.getMonth();
+};
+
+// Procura aulas pendentes (das mais antigas para as mais novas) que somem exatamente o valor pago.
+// Cobre: pagar tudo o que deve, pagar os meses mais antigos, ou pagar um mês específico.
+export const findSessionsForAmount = (option: PayerOption, amount: number, finance: FinanceData): string[] | null => {
+  if (!(amount > 0)) return null;
+  const subject = { id: option.id, name: option.name, isGroup: option.isGroup, plan_id: option.planId ?? null };
+  const items = buildFinanceItems(subject, finance)
+    .filter((i) => pendingAmount(i) > 0.009)
+    .sort((x, y) => sessionTime(x.date) - sessionTime(y.date));
+  if (items.length === 0) return null;
+
+  const plan = finance.plansData.find((p: any) => p.id === option.planId);
+  const monthly = !option.isGroup && plan && (plan.billing_cycle === 'mês' || plan.billing_cycle === 'pacote' || plan.type === 'Pagamento Mensal Fixo');
+
+  // Agrupa por mês (ordem cronológica)
+  const months: { key: string; items: SessionItem[]; due: number }[] = [];
+  items.forEach((i) => {
+    const key = monthKey(i.date);
+    let m = months.find((x) => x.key === key);
+    if (!m) {
+      m = { key, items: [], due: 0 };
+      months.push(m);
+    }
+    m.items.push(i);
+    m.due += monthly ? 0 : pendingAmount(i);
+  });
+  if (monthly) months.forEach((m) => (m.due = Number(plan.price) || 0));
+
+  // a) meses mais antigos em sequência
+  let total = 0;
+  const picked: string[] = [];
+  for (const m of months) {
+    total += m.due;
+    picked.push(...m.items.map((i) => i.id));
+    if (Math.abs(total - amount) <= TOLERANCE) return picked;
+  }
+  // b) um mês específico
+  const oneMonth = months.find((m) => Math.abs(m.due - amount) <= TOLERANCE);
+  if (oneMonth) return oneMonth.items.map((i) => i.id);
+  if (monthly) return null;
+  // c) aulas mais antigas em sequência: todas, só as individuais ou só as de dupla/grupo
+  const sequence = (list: SessionItem[]) => {
+    let sum = 0;
+    const ids: string[] = [];
+    for (const i of list) {
+      sum += pendingAmount(i);
+      ids.push(i.id);
+      if (Math.abs(sum - amount) <= TOLERANCE) return ids;
+      if (sum > amount + TOLERANCE) break;
+    }
+    return null;
+  };
+  return (
+    sequence(items) ||
+    sequence(items.filter((i) => i.type === 'student')) ||
+    sequence(items.filter((i) => i.type === 'group'))
+  );
+};
+
+// Nome de quem pagou comparado ao aluno, à dupla e aos alunos da dupla
+const optionNameScore = (payer: string | null, option: PayerOption, options: PayerOption[]) => {
+  let score = nameScore(payer, option);
+  if (option.isGroup && option.memberIds?.length) {
+    option.memberIds.forEach((id) => {
+      const member = options.find((o) => o.id === id && !o.isGroup);
+      if (member) score = Math.max(score, nameScore(payer, member));
+    });
+  }
+  return score;
+};
+
+export const findReceiptMatch = (
+  receipt: ReceiptData,
+  options: PayerOption[],
+  charges: PixCharge[],
+  finance?: FinanceData | null,
+): ReceiptMatch => {
   const amount = Number(receipt.amount) || 0;
   const byId = (id: string) => options.find((o) => o.id === id) || null;
 
@@ -180,7 +304,7 @@ export const findReceiptMatch = (receipt: ReceiptData, options: PayerOption[], c
     const ranked = sameValue
       .map((c) => {
         const opt = byId(c.student_id);
-        return { c, opt, score: opt ? nameScore(receipt.payer_name, opt) : 0 };
+        return { c, opt, score: opt ? optionNameScore(receipt.payer_name, opt, options) : 0 };
       })
       .sort((a, b) => b.score - a.score || new Date(b.c.created_at).getTime() - new Date(a.c.created_at).getTime());
     const top = ranked[0];
@@ -192,15 +316,53 @@ export const findReceiptMatch = (receipt: ReceiptData, options: PayerOption[], c
       reason: unique
         ? 'Mesmo valor de uma cobrança Pix que você gerou.'
         : 'Mesmo valor de uma cobrança Pix; escolhido pelo nome de quem pagou.',
+      sessionIds: top.c.session_ids,
     };
   }
 
-  // 2) Pelo nome de quem pagou
-  const rankedNames = options
-    .map((o) => ({ o, score: nameScore(receipt.payer_name, o) }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
-  if (rankedNames.length > 0 && rankedNames[0].score >= 0.5) {
+  // 2) Nome de quem pagou + aulas pendentes que somam o valor pago.
+  //    Inclui as duplas de que o pagador faz parte (ex.: ele paga as aulas em dupla com a esposa).
+  const scored = options.map((o) => ({ o, score: optionNameScore(receipt.payer_name, o, options) }));
+  const named = scored.filter((x) => x.score >= 0.5);
+
+  if (finance && amount > 0) {
+    const withAmount = (list: typeof scored) =>
+      list
+        .map((x) => ({ ...x, ids: findSessionsForAmount(x.o, amount, finance) }))
+        .filter((x) => x.ids && x.ids.length > 0)
+        .sort((a, b) => b.score - a.score);
+
+    const byNameAndValue = withAmount(named);
+    if (byNameAndValue.length > 0) {
+      const top = byNameAndValue[0];
+      return {
+        charge: null,
+        option: top.o,
+        confidence: 'alta',
+        reason: top.o.isGroup
+          ? 'Valor igual ao que falta pagar das aulas de ' + top.o.name + '.'
+          : 'Valor igual ao que ' + top.o.name.split(' ')[0] + ' tem pendente.',
+        sessionIds: top.ids!,
+      };
+    }
+
+    // Ninguém com nome parecido, mas só um aluno/dupla deve exatamente esse valor
+    const byValueOnly = withAmount(scored);
+    if (byValueOnly.length === 1) {
+      const top = byValueOnly[0];
+      return {
+        charge: null,
+        option: top.o,
+        confidence: 'media',
+        reason: 'Só ' + top.o.name + ' tem esse valor pendente. Confira se é isso.',
+        sessionIds: top.ids!,
+      };
+    }
+  }
+
+  // 3) Só pelo nome
+  const rankedNames = named.sort((a, b) => b.score - a.score || Number(a.o.isGroup) - Number(b.o.isGroup));
+  if (rankedNames.length > 0) {
     const top = rankedNames[0];
     return {
       charge: null,
@@ -223,38 +385,54 @@ export const rememberPayer = async (option: PayerOption, payerName: string | nul
   if (error) console.error('Erro ao salvar o nome de quem pagou:', error);
 };
 
-// Confirma uma cobrança Pix: marca as aulas como pagas, guarda o comprovante e fecha a cobrança
-export const confirmChargePayment = async (
-  charge: PixCharge,
-  option: PayerOption,
-  receipt: ReceiptData,
-  file: File,
-) => {
-  const { data: sessions, error } = await supabase.from('sessions').select('*').in('id', charge.session_ids);
-  if (error) throw new Error('Não foi possível carregar as aulas desta cobrança.');
+// Confirma o pagamento: marca as aulas como pagas, guarda o comprovante e fecha a cobrança (se houver)
+export const confirmReceiptPayment = async (params: {
+  option: PayerOption;
+  sessionIds: string[];
+  receipt: ReceiptData;
+  file: File;
+  chargeId?: string | null;
+}) => {
+  const { option, sessionIds, receipt, file, chargeId } = params;
+  const { data: sessions, error } = await supabase.from('sessions').select('*').in('id', sessionIds);
+  if (error) throw new Error('Não foi possível carregar as aulas.');
 
   for (const session of sessions || []) {
-    const individualShare = !charge.is_group && session.type === 'group';
-    const attendee_ids = buildPaymentUpdate(session, true, individualShare ? charge.student_id : null);
+    // Aluno pagando aula de dupla: marca só a parte dele. Dupla pagando: a aula inteira.
+    const individualShare = !option.isGroup && session.type === 'group';
+    const attendee_ids = buildPaymentUpdate(session, true, individualShare ? option.id : null);
     const { error: updateError } = await supabase.from('sessions').update({ attendee_ids }).eq('id', session.id);
     if (updateError) throw new Error('Não foi possível marcar as aulas como pagas.');
   }
 
-  await supabase
-    .from('pix_charges')
-    .update({ status: 'pago', paid_at: new Date().toISOString() })
-    .eq('id', charge.id);
+  // Fecha a cobrança Pix usada e qualquer outra deste aluno que fique totalmente coberta
+  try {
+    const { data: charges } = await supabase
+      .from('pix_charges')
+      .select('id, session_ids')
+      .eq('student_id', option.id)
+      .eq('status', 'pendente');
+    const covered = (charges || [])
+      .filter((c: any) => c.id === chargeId || ((c.session_ids || []).length > 0 && c.session_ids.every((id: string) => sessionIds.includes(id))))
+      .map((c: any) => c.id);
+    if (covered.length > 0) {
+      await supabase.from('pix_charges').update({ status: 'pago', paid_at: new Date().toISOString() }).in('id', covered);
+    }
+  } catch (err) {
+    console.error('Erro ao atualizar cobranças Pix:', err);
+  }
 
-  if (!charge.is_group) {
-    await supabase.from('students').update({ status: 'Pago' }).eq('id', charge.student_id);
+  if (!option.isGroup) {
+    await supabase.from('students').update({ status: 'Pago' }).eq('id', option.id);
   }
 
   await uploadReceipt(file, {
-    studentId: charge.is_group ? null : charge.student_id,
+    studentId: option.isGroup ? null : option.id,
     studentName: option.name,
-    amount: receipt.amount ?? charge.amount,
+    amount: receipt.amount ?? 0,
     paymentDate: receipt.date && /^\d{4}-\d{2}-\d{2}$/.test(receipt.date) ? receipt.date : todayISO(),
-    description: 'Pix' + (receipt.payer_name ? ' de ' + receipt.payer_name : '') + ' • ' + charge.session_ids.length + (charge.session_ids.length === 1 ? ' aula' : ' aulas'),
+    description:
+      'Pix' + (receipt.payer_name ? ' de ' + receipt.payer_name : '') + ' • ' + sessionIds.length + (sessionIds.length === 1 ? ' aula' : ' aulas'),
   });
 
   await rememberPayer(option, receipt.payer_name);
