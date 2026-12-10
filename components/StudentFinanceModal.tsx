@@ -6,7 +6,7 @@ import { X, Check, Loader2, DollarSign, Calendar, RefreshCcw, Copy, MessageSquar
 import { useFinance } from './FinanceContext';
 import { uploadReceipt, listReceiptsForStudent, getReceiptUrl, Receipt } from '@/lib/receipts';
 import { buildPaymentUpdate } from '@/lib/payments';
-import { buildFinanceItems, SessionItem } from '@/lib/financeItems';
+import { buildFinanceItems, pendingAmount, SessionItem } from '@/lib/financeItems';
 import { PixChargeModal } from './PixChargeModal';
 import { useRouter } from 'next/navigation';
 import { Paperclip, FileText, Image as ImageIcon, Eye, FolderOpen, ArrowRight, QrCode } from 'lucide-react';
@@ -172,6 +172,50 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
       text += `• ${dateFormatted} - ${amtStr}${attendancePart}\n`;
     });
     
+    return text;
+  };
+
+  // Texto da cobrança (lista de aulas pendentes selecionadas, por mês) que vai junto com o Pix
+  const describeAttendance = (session: SessionItem) => {
+    if (session.academia) return session.academia.perStudent ? `(${session.academia.count} alunos)` : '';
+    if (student?.isGroup) {
+      let list: string[] = [];
+      if (Array.isArray(session.attendee_ids)) list = session.attendee_ids;
+      else if (session.attendee_ids) list = session.attendee_ids.attendees || [];
+      if (list.length === 0) return '(Falta)';
+      return `(${list.map(id => studentsMap[id]?.split(' ')[0] || 'Aluno').join(' e ')})`;
+    }
+    if (!session.attended) return session.groupName ? `(${session.groupName} - Falta)` : '(Falta)';
+    return session.groupName ? `(${session.groupName})` : '';
+  };
+
+  const buildChargeSummary = (sessions: SessionItem[]) => {
+    const ids = new Set(sessions.map(s => s.id));
+    let text = `*Resumo de Aulas - ${student?.name || 'Aluno'}*\n`;
+    let count = 0;
+    let total = 0;
+    const groups = [...monthGroups]
+      .map(g => ({
+        month: g.month,
+        sessions: g.sessions
+          .filter(s => ids.has(s.id))
+          .sort((a, b) => parseSessionDate(a.date).getTime() - parseSessionDate(b.date).getTime()),
+      }))
+      .filter(g => g.sessions.length > 0)
+      .sort((a, b) => parseSessionDate(a.sessions[0].date).getTime() - parseSessionDate(b.sessions[0].date).getTime());
+    groups.forEach(g => {
+      text += `\n📅 *${g.month}*\n`;
+      g.sessions.forEach(s => {
+        const value = pendingAmount(s);
+        count += 1;
+        total += value;
+        const who = describeAttendance(s);
+        const rest = s.partialPaid && s.partialPaid.paid > 0 ? ' - restante' : '';
+        text += `• ${formatDate(s.date)} - ${formatRawCurrency(value)}${who ? ' ' + who : ''}${rest}\n`;
+      });
+    });
+    text += `\n👟 *Aulas:* ${count}\n`;
+    text += `💰 *Total a pagar:* ${formatRawCurrency(total)}`;
     return text;
   };
 
@@ -837,6 +881,7 @@ export function StudentFinanceModal({ isOpen, onClose, student, onSuccess, onOpe
         student={student ? { id: student.id, name: student.name, isGroup: !!student.isGroup } : null}
         sessionIds={selectedPendingSessions.map(s => s.id)}
         amount={Number(selectedPendingTotal.toFixed(2))}
+        summary={isPixOpen ? buildChargeSummary(selectedPendingSessions) : ''}
       />
     </div>
   );

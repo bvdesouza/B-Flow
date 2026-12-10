@@ -1,11 +1,18 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { X, Copy, Check, Loader2, MessageSquare, QrCode } from 'lucide-react';
+import { X, Copy, Check, Loader2, MessageSquare, QrCode, ChevronDown } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useFinance } from './FinanceContext';
 import { PixKeyForm } from './PixKeyForm';
 import { PixConfig, buildPixCode, getPixConfig, makePixTxid } from '@/lib/pix';
+
+// Mostra *negrito* como no WhatsApp, na prévia da mensagem
+function renderWhatsapp(text: string) {
+  return text.split(/(\*[^*\n]+\*)/g).map((part, i) =>
+    part.startsWith('*') && part.endsWith('*') && part.length > 2 ? <strong key={i}>{part.slice(1, -1)}</strong> : part,
+  );
+}
 
 type Props = {
   isOpen: boolean;
@@ -13,17 +20,20 @@ type Props = {
   student: { id: string; name: string; isGroup?: boolean } | null;
   sessionIds: string[];
   amount: number;
+  // Lista das aulas (datas e valores) que vai antes do Pix na mensagem
+  summary?: string;
 };
 
 // Gera o Pix (QR Code + copia e cola) com a chave do personal e registra a cobrança,
 // para o app reconhecer depois o comprovante desse valor.
-export function PixChargeModal({ isOpen, onClose, student, sessionIds, amount }: Props) {
+export function PixChargeModal({ isOpen, onClose, student, sessionIds, amount, summary }: Props) {
   const { formatCurrency } = useFinance();
   const [config, setConfig] = useState<PixConfig | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [code, setCode] = useState('');
   const [qr, setQr] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'' | 'code' | 'message'>('');
+  const [showPreview, setShowPreview] = useState(true);
   const [error, setError] = useState('');
   const createdFor = useRef('');
 
@@ -79,27 +89,38 @@ export function PixChargeModal({ isOpen, onClose, student, sessionIds, amount }:
 
   if (!isOpen || !student) return null;
 
-  const copyCode = async () => {
+  const copyText = async (text: string, what: 'code' | 'message') => {
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(text);
     } catch {
       const area = document.createElement('textarea');
-      area.value = code;
+      area.value = text;
       document.body.appendChild(area);
       area.select();
       document.execCommand('copy');
       area.remove();
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    setCopied(what);
+    setTimeout(() => setCopied(''), 2500);
   };
 
   const firstName = String(student.name || '').split(/[\s/]/)[0];
   const lessons = sessionIds.length;
+  const money = 'R$ ' + amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const receiver = config?.name ? config.name.trim() : '';
   const message =
-    `Olá, ${firstName}! Segue o Pix ${lessons === 1 ? 'da aula' : `das ${lessons} aulas`}: *${formatCurrency(amount)}*.\n\n` +
-    `Pix copia e cola:\n${code}\n\nDepois é só me mandar o comprovante por aqui. Obrigado!`;
+    `Olá, ${firstName}! Tudo bem? Segue o resumo ${lessons === 1 ? 'da aula' : 'das aulas'} 👇\n\n` +
+    (summary ? summary + '\n\n' : '') +
+    `━━━━━━━━━━━━━━━\n` +
+    `💠 *PAGAMENTO VIA PIX*\n` +
+    `💵 *Valor:* ${money}\n` +
+    (receiver ? `👤 *Recebedor:* ${receiver}\n` : '') +
+    `━━━━━━━━━━━━━━━\n\n` +
+    `📲 Copie o código abaixo e cole em *Pix Copia e Cola* no app do seu banco. O valor já vem preenchido.\n` +
+    `Depois é só me mandar o comprovante por aqui. Obrigado! 🙏\n\n` +
+    code;
   const whatsappUrl = 'https://api.whatsapp.com/send?text=' + encodeURIComponent(message);
+  const codeOnlyUrl = 'https://api.whatsapp.com/send?text=' + encodeURIComponent(code);
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-end sm:items-center justify-center sm:p-4">
@@ -149,23 +170,57 @@ export function PixChargeModal({ isOpen, onClose, student, sessionIds, amount }:
 
               {error && <p className="text-xs text-error">{error}</p>}
 
+              <div className="rounded-2xl border border-outline-variant overflow-hidden">
+                <button
+                  onClick={() => setShowPreview(v => !v)}
+                  className="w-full flex items-center justify-between px-3 py-2.5 text-xs font-bold text-on-surface-variant uppercase tracking-wide bg-surface-container"
+                >
+                  Mensagem que o aluno recebe
+                  <ChevronDown className={'w-4 h-4 transition-transform ' + (showPreview ? 'rotate-180' : '')} />
+                </button>
+                {showPreview && (
+                  <div className="p-3 bg-[#efeae2] max-h-72 overflow-y-auto">
+                    <div className="ml-auto max-w-[92%] rounded-xl rounded-tr-sm bg-[#d9fdd3] px-3 py-2 shadow-sm text-[13px] leading-snug text-[#111b21] whitespace-pre-wrap break-words">
+                      {renderWhatsapp(message)}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 py-3.5 rounded-full bg-[#25D366] text-white font-bold text-sm shadow-sm"
+              >
+                <MessageSquare className="w-4 h-4" /> Enviar cobrança no WhatsApp
+              </a>
+
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={copyCode}
-                  className="flex items-center justify-center gap-2 py-3 rounded-full border border-outline-variant text-on-surface font-bold text-sm hover:bg-surface-container"
+                  onClick={() => copyText(message, 'message')}
+                  className="flex items-center justify-center gap-2 py-3 rounded-full border border-outline-variant text-on-surface font-bold text-xs hover:bg-surface-container"
                 >
-                  {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
-                  {copied ? 'Copiado' : 'Copiar código'}
+                  {copied === 'message' ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
+                  {copied === 'message' ? 'Copiada' : 'Copiar mensagem'}
                 </button>
-                <a
-                  href={whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-2 py-3 rounded-full bg-[#25D366] text-white font-bold text-sm shadow-sm"
+                <button
+                  onClick={() => copyText(code, 'code')}
+                  className="flex items-center justify-center gap-2 py-3 rounded-full border border-outline-variant text-on-surface font-bold text-xs hover:bg-surface-container"
                 >
-                  <MessageSquare className="w-4 h-4" /> WhatsApp
-                </a>
+                  {copied === 'code' ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4" />}
+                  {copied === 'code' ? 'Copiado' : 'Copiar só o código'}
+                </button>
               </div>
+
+              <a
+                href={codeOnlyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-center text-xs font-bold text-primary"
+              >
+                Enviar só o código Pix numa mensagem separada (mais fácil de copiar)
+              </a>
 
               <p className="text-[11px] text-on-surface-variant text-center">
                 Quando o aluno mandar o comprovante, toque em <strong>Compartilhar → B-Flow</strong> no WhatsApp. O app reconhece este
