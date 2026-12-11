@@ -73,13 +73,21 @@ Deno.serve(async (req) => {
   if (!file || !ALLOWED.includes(mimeType)) return json({ error: 'Envie uma foto ou PDF do comprovante.' }, 400);
   if (file.length > 9_000_000) return json({ error: 'Arquivo muito grande. Envie um de até 6 MB.' }, 413);
 
-  // Modelos "lite" respondem em poucos segundos; o raciocínio longo ("thinking") fica desligado,
-  // porque ler um comprovante é uma tarefa simples.
-  const models = [Deno.env.get('GEMINI_MODEL'), 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest'].filter(
-    (m, i, arr): m is string => !!m && arr.indexOf(m) === i,
-  );
+  // Modelos "lite" respondem em poucos segundos. O raciocínio ("thinking") fica no mínimo,
+  // porque ler um comprovante é uma tarefa simples. Os modelos Gemini 3.x usam thinkingLevel;
+  // os 2.5 usam thinkingBudget. Cada modelo tenta as variações até uma ser aceita.
+  const models = [
+    Deno.env.get('GEMINI_MODEL'),
+    'gemini-flash-lite-latest',
+    'gemini-3.1-flash-lite',
+    'gemini-flash-latest',
+    'gemini-2.5-flash',
+  ].filter((m, i, arr): m is string => !!m && arr.indexOf(m) === i);
 
-  const callGemini = async (model: string, withThinkingOff: boolean) => {
+  type Thinking = 'level' | 'none' | 'budget';
+  const THINKING_VARIANTS: Thinking[] = ['level', 'none', 'budget'];
+
+  const callGemini = async (model: string, thinking: Thinking) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25_000);
     try {
@@ -88,7 +96,8 @@ Deno.serve(async (req) => {
         responseMimeType: 'application/json',
         responseSchema: schema,
       };
-      if (withThinkingOff) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      if (thinking === 'level') generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+      if (thinking === 'budget') generationConfig.thinkingConfig = { thinkingBudget: 0 };
       return await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         signal: controller.signal,
@@ -106,24 +115,21 @@ Deno.serve(async (req) => {
   let lastError = '';
   for (const model of models) {
     const started = Date.now();
-    let res: Response;
+    let res: Response | null = null;
     try {
-      res = await callGemini(model, true);
-      // Alguns modelos não aceitam desligar o raciocínio: tenta de novo sem essa opção
-      if (res.status === 400) {
+      for (const thinking of THINKING_VARIANTS) {
+        res = await callGemini(model, thinking);
+        if (res.status !== 400) break;
         const detail = await res.text();
-        if (/thinking/i.test(detail)) res = await callGemini(model, false);
-        else {
-          console.error('Gemini 400', model, detail.slice(0, 300));
-          lastError = '400 em ' + model;
-          continue;
-        }
+        console.error('Gemini 400', model, thinking, detail.slice(0, 300));
+        lastError = '400 em ' + model;
       }
     } catch (err) {
       console.error('Gemini timeout/erro de rede', model, String(err));
       lastError = 'tempo esgotado em ' + model;
       continue;
     }
+    if (!res || res.status === 400) continue;
 
     if (res.status === 404) {
       lastError = 'modelo indisponível: ' + model;
