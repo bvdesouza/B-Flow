@@ -221,7 +221,12 @@ const monthKey = (d: string) => {
 
 // Procura aulas pendentes (das mais antigas para as mais novas) que somem exatamente o valor pago.
 // Cobre: pagar tudo o que deve, pagar os meses mais antigos, ou pagar um mês específico.
-export const findSessionsForAmount = (option: PayerOption, amount: number, finance: FinanceData): string[] | null => {
+export const findSessionsForAmount = (
+  option: PayerOption,
+  amount: number,
+  finance: FinanceData,
+  anyCombination = false,
+): string[] | null => {
   if (!(amount > 0)) return null;
   const subject = { id: option.id, name: option.name, isGroup: option.isGroup, plan_id: option.planId ?? null };
   const items = buildFinanceItems(subject, finance)
@@ -270,11 +275,30 @@ export const findSessionsForAmount = (option: PayerOption, amount: number, finan
     }
     return null;
   };
-  return (
+  const found =
     sequence(items) ||
     sequence(items.filter((i) => i.type === 'student')) ||
-    sequence(items.filter((i) => i.type === 'group'))
-  );
+    sequence(items.filter((i) => i.type === 'group'));
+  if (found || !anyCombination) return found;
+
+  // d) qualquer combinação de aulas pendentes (as mais antigas primeiro) que some o valor pago.
+  //    Só usado quando o nome de quem pagou já bate com o aluno, para evitar engano.
+  const list = items.slice(0, 24);
+  const values = list.map((i) => pendingAmount(i));
+  const remaining: number[] = [];
+  for (let k = values.length - 1, acc = 0; k >= 0; k--) remaining[k] = acc += values[k];
+  let steps = 0;
+  const chosen: string[] = [];
+  const search = (k: number, sum: number): boolean => {
+    if (Math.abs(sum - amount) <= TOLERANCE) return true;
+    if (k >= list.length || sum > amount + TOLERANCE || sum + remaining[k] < amount - TOLERANCE) return false;
+    if (++steps > 200_000) return false;
+    chosen.push(list[k].id);
+    if (search(k + 1, sum + values[k])) return true;
+    chosen.pop();
+    return search(k + 1, sum);
+  };
+  return search(0, 0) && chosen.length > 0 ? chosen : null;
 };
 
 // Nome de quem pagou comparado ao aluno, à dupla e aos alunos da dupla
@@ -326,13 +350,23 @@ export const findReceiptMatch = (
   const named = scored.filter((x) => x.score >= 0.5);
 
   if (finance && amount > 0) {
-    const withAmount = (list: typeof scored) =>
-      list
-        .map((x) => ({ ...x, ids: findSessionsForAmount(x.o, amount, finance) }))
+    const withAmount = (list: typeof scored, anyCombination: boolean) => {
+      const found = list
+        .map((x) => ({ ...x, ids: findSessionsForAmount(x.o, amount, finance, anyCombination) }))
         .filter((x) => x.ids && x.ids.length > 0)
-        .sort((a, b) => b.score - a.score);
+        // mais parecido com o nome; no empate, o aluno antes da dupla
+        .sort((a, b) => b.score - a.score || Number(a.o.isGroup) - Number(b.o.isGroup));
+      // Aluno e a dupla dele podem dever exatamente as mesmas aulas: conta como um só candidato
+      const seen = new Set<string>();
+      return found.filter((x) => {
+        const key = [...x.ids!].sort().join(',');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    };
 
-    const byNameAndValue = withAmount(named);
+    const byNameAndValue = withAmount(named, true);
     if (byNameAndValue.length > 0) {
       const top = byNameAndValue[0];
       return {
@@ -347,7 +381,7 @@ export const findReceiptMatch = (
     }
 
     // Ninguém com nome parecido, mas só um aluno/dupla deve exatamente esse valor
-    const byValueOnly = withAmount(scored);
+    const byValueOnly = withAmount(scored, false);
     if (byValueOnly.length === 1) {
       const top = byValueOnly[0];
       return {
